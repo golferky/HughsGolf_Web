@@ -985,6 +985,11 @@
             <option value="">Career</option>
           </select>
         </div>
+        <div class="filter-group" style="align-self:flex-end;padding-bottom:6px">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:600">
+            <input type="checkbox" id="rankingsRegularsOnly" checked onchange="loadRankings()"> Regulars Only
+          </label>
+        </div>
       </div>
       <div class="card">
         <div class="card-header">🏆 League Rankings</div>
@@ -2953,7 +2958,7 @@ let db = null;
 // as a base for 2018 handicap calculations. Exclude from date-picker dropdowns app-wide.
 const EXCLUDE_2017_SQL = "(Date < 20170101 OR Date >= 20180101)";
 // ── App version — bump .N with each change; reset to .0 on git commit ───────
-const APP_VERSION = '20261125.1';
+const APP_VERSION = '20261130.1';
 // ── Per-admin test DB mode ───────────────────────────────────────────────────
 // Stored in localStorage as { mode: 'sandbox'|'test', user: 'gary' }
 // TEST_DB_MODE kept for legacy ?testdb URL compat
@@ -4209,6 +4214,11 @@ function ensureAppChangelogTable() {
     ['admin', 'Gallus: auto-reconcile', 'Rounds that already match the scorecard are marked reconciled; others go to the queue flagged "Differs from the scorecard" so the scorekeeper can be asked. PR #81.', 3],
     ['admin', 'Gallus: fewer screens', 'The Confirm Player Names screen is skipped when every name matches a league player, and the Collect Payments pop-up when every player was already on the scorecard. PR #82.', 4],
     ['bugfix', 'Post-season scorecard: Week 2 CTP badges missing', 'CTP badges and CTP holes now cover both weeks. PR #79.', 1],
+  ]);
+  ensureVersion('20261130.1', 'November 30, 2026', [
+    ['enhancement', 'Stats > Rankings: "By Year" view', 'Pick Season > By Year (all seasons) for one row per player and a column per season: combined average, rank that year and rounds played, plus a career average. Regulars Only applies to each season\'s roster. PR #143.', 3],
+    ['enhancement', 'Stats > Individual: hole numbers above the AVG row', 'The round-by-round table repeats the hole numbers (and pars) just above the AVG and Difficulty rows, so the averages are labelled without scrolling back to the top. PR #143.', 2],
+    ['enhancement', 'Stats > Rankings: "Regulars Only" checkbox', 'Checked by default, like Leaders: only players on a team roster for the chosen season (any season for Career) are ranked, so subs no longer crowd the list. Uncheck it to see everyone. PR #143.', 1],
   ]);
   ensureVersion('20261125.1', 'November 25, 2026', [
     ['bugfix', 'Header no longer jumbled on phones and folding phones', 'On narrow screens the header wraps into rows (title, version and refresh, weeks left, then your name and buttons) instead of squeezing into columns, and the page no longer scrolls sideways. The header scrolls away; the tab bar stays pinned. The Stats buttons on Home wrap too. Wide screens are unchanged. PR #142.', 1],
@@ -11116,6 +11126,16 @@ function renderStatsScorecards(history) {
     <td style="${rtd}"></td><td style="${rtd}"></td><td style="${rtd}"></td><td style="${rtd}"></td><td style="${rtd}"></td>
   </tr>`;
 
+  // The hole numbers again above the AVG row, so the averages are labelled without scrolling back to the top of a long history.
+  const holeFootRow = `<tr>
+    <th style="${thL}">Hole</th><th style="${th}"></th><th style="${th}"></th>
+    ${fn.slice(0,9).map((n,i) => `<th style="${th}">${n}<br><span style="font-weight:400;color:var(--gray)">(${fp[i] ?? ''})</span></th>`).join('')}
+    <th style="${thS}">Out</th><th style="${th}"></th>
+    ${bn.slice(0,9).map((n,i) => `<th style="${th}">${n}<br><span style="font-weight:400;color:var(--gray)">(${bp[i] ?? ''})</span></th>`).join('')}
+    <th style="${thS}">In</th><th style="${th}"></th>
+    <th style="${thS}"></th><th style="${th}"></th><th style="${th}"></th><th style="${th}"></th><th style="${th}"></th><th style="${th}"></th>
+  </tr>`;
+
   return `<div style="overflow-x:auto;padding:0">
     <table style="border-collapse:collapse;font-size:12px;width:100%">
       <thead>
@@ -11141,7 +11161,7 @@ function renderStatsScorecards(history) {
           ${backParCells}
         </tr>
       </thead>
-      <tbody>${dataRows}${avgRow}${rankRow}</tbody>
+      <tbody>${dataRows}${holeFootRow}${avgRow}${rankRow}</tbody>
     </table>
   </div>`;
 }
@@ -11745,12 +11765,52 @@ function rankWithTies(sortedRows, valueKey, rankKey, tiedKey) {
   return sortedRows;
 }
 
+// Rankings "By Year": one row per player, one column per season (combined avg gross, rank that year, rounds), newest season first.
+// rows: [{Player, Date (YYYYMMDD), Gross}]; rosterByYear: {year: Set(players)} to keep regulars only, or null for everyone.
+function rankingsByYearHtml(rows, rosterByYear) {
+  const e = v => String(v ?? '').replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
+  const per = {};                                        // per[player][year] = [gross...]
+  (rows || []).forEach(r => {
+    const g = Number(r.Gross), y = Math.floor(Number(r.Date) / 10000);
+    if (!(g > 0) || !y) return;
+    if (rosterByYear && !(rosterByYear[y] && rosterByYear[y].has(r.Player))) return;
+    ((per[r.Player] = per[r.Player] || {})[y] = per[r.Player][y] || []).push(g);
+  });
+  const years = [...new Set(Object.values(per).flatMap(o => Object.keys(o).map(Number)))].sort((a, b) => b - a);
+  if (!years.length) return '<div style="padding:20px;text-align:center;color:var(--gray)">No data</div>';
+  const mean = a => a.reduce((x, y) => x + y, 0) / a.length;
+  const players = Object.keys(per).map(name => {
+    const all = Object.values(per[name]).flat();
+    return { name, avg: mean(all), rds: all.length };
+  }).sort((a, b) => a.avg - b.avg || a.name.localeCompare(b.name));
+  years.forEach(y => {                                   // rank inside each season (equal averages share a rank)
+    const list = players.filter(p => per[p.name][y]).map(p => ({ name: p.name, v: mean(per[p.name][y]), n: per[p.name][y].length }))
+      .sort((a, b) => a.v - b.v);
+    rankWithTies(list, 'v', 'rk', 'tied');
+    list.forEach(x => { per[x.name][y] = { v: x.v, n: x.n, rk: x.rk, tied: x.tied }; });
+  });
+  const th = 'padding:6px 8px;font-size:11px;font-weight:700;color:#444;background:#f5f0e8;border-bottom:2px solid var(--border);text-align:center;white-space:nowrap';
+  const td = 'padding:5px 8px;font-size:12px;text-align:center;border-bottom:1px solid #eee;white-space:nowrap';
+  const body = players.map((p, i) => `<tr style="background:${i % 2 ? '#faf7f0' : '#fff'}">
+    <td style="${td};text-align:left;font-weight:600">${e(p.name)}</td>
+    <td style="${td};font-weight:700">${p.avg.toFixed(1)}<span style="display:block;font-size:10px;color:#888;font-weight:400">${p.rds} rds</span></td>
+    ${years.map(y => { const c = per[p.name][y]; return c && typeof c === 'object' && 'v' in c
+      ? `<td style="${td}"><span style="font-weight:700">${c.v.toFixed(1)}</span><span style="display:block;font-size:10px;color:#888">#${c.tied ? 'T' : ''}${c.rk} · ${c.n} rds</span></td>`
+      : `<td style="${td};color:#ccc">—</td>`; }).join('')}
+  </tr>`).join('');
+  return `<div style="overflow-x:auto"><table style="border-collapse:collapse;width:100%">
+    <thead><tr><th style="${th};text-align:left">Player</th><th style="${th}">Career<br>avg</th>${years.map(y => `<th style="${th}">${y}</th>`).join('')}</tr></thead>
+    <tbody>${body}</tbody></table></div>
+    <div style="font-size:11px;color:#888;padding:8px 12px">Combined average gross per 9-hole round; the small line is the rank among the players shown that year and the rounds played. Sorted by career average, lowest first.</div>`;
+}
+
 function loadRankings() {
   if (!db) return;
 
   // Populate season dropdown once
   const seasonSel = document.getElementById('rankingsSeason');
   if (seasonSel && seasonSel.options.length === 1) {
+    const by = document.createElement('option'); by.value = 'byyear'; by.textContent = 'By Year (all seasons)'; seasonSel.appendChild(by);
     query(`SELECT DISTINCT Year FROM Teams WHERE League="Hugh's" ORDER BY Year DESC`).forEach(r => {
       const o = document.createElement('option');
       o.value = r.Year; o.textContent = r.Year;
@@ -11759,17 +11819,28 @@ function loadRankings() {
   }
 
   const season = seasonSel?.value;
+  if (season === 'byyear') {
+    const rosterByYear = document.getElementById('rankingsRegularsOnly')?.checked ? {} : null;
+    if (rosterByYear) query(`SELECT DISTINCT Year, Player FROM Teams WHERE League="Hugh's"`).forEach(r => (rosterByYear[r.Year] = rosterByYear[r.Year] || new Set()).add(r.Player));
+    document.getElementById('rankingsBody').innerHTML = rankingsByYearHtml(query(`SELECT Player, Date, Gross FROM Scores WHERE League="Hugh's" AND Gross > 0`), rosterByYear);
+    return;
+  }
   const seasonClause = season ? `AND Date >= ${season}0101 AND Date <= ${season}1231` : '';
   const fp = courseData?.front?.pars || [];
   const bp = courseData?.back?.pars  || [];
 
   // Pull all score rows with hole data for all players
-  const allRows = query(`
+  let allRows = query(`
     SELECT Player, FrontBack, Gross, Net,
            "1","2","3","4","5","6","7","8","9"
     FROM Scores
     WHERE League="Hugh's" AND Gross > 0 ${seasonClause}
   `);
+  // Regulars Only: players on a Teams roster for the chosen season (any season for Career); subs are left out, like the Leaders screen
+  if (document.getElementById('rankingsRegularsOnly')?.checked) {
+    const roster = new Set(query(`SELECT DISTINCT Player FROM Teams WHERE League="Hugh's"${season ? ` AND Year=${parseInt(season)}` : ''}`).map(r => r.Player));
+    allRows = allRows.filter(r => roster.has(r.Player));
+  }
 
   if (!allRows.length) {
     const el = document.getElementById('rankingsBody');
