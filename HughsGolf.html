@@ -985,6 +985,11 @@
             <option value="">Career</option>
           </select>
         </div>
+        <div class="filter-group" style="align-self:flex-end;padding-bottom:6px">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:600">
+            <input type="checkbox" id="rankingsRegularsOnly" checked onchange="loadRankings()"> Regulars Only
+          </label>
+        </div>
       </div>
       <div class="card">
         <div class="card-header">🏆 League Rankings</div>
@@ -2953,7 +2958,7 @@ let db = null;
 // as a base for 2018 handicap calculations. Exclude from date-picker dropdowns app-wide.
 const EXCLUDE_2017_SQL = "(Date < 20170101 OR Date >= 20180101)";
 // ── App version — bump .N with each change; reset to .0 on git commit ───────
-const APP_VERSION = '20261125.1';
+const APP_VERSION = '20261130.1';
 // ── Per-admin test DB mode ───────────────────────────────────────────────────
 // Stored in localStorage as { mode: 'sandbox'|'test', user: 'gary' }
 // TEST_DB_MODE kept for legacy ?testdb URL compat
@@ -4209,6 +4214,10 @@ function ensureAppChangelogTable() {
     ['admin', 'Gallus: auto-reconcile', 'Rounds that already match the scorecard are marked reconciled; others go to the queue flagged "Differs from the scorecard" so the scorekeeper can be asked. PR #81.', 3],
     ['admin', 'Gallus: fewer screens', 'The Confirm Player Names screen is skipped when every name matches a league player, and the Collect Payments pop-up when every player was already on the scorecard. PR #82.', 4],
     ['bugfix', 'Post-season scorecard: Week 2 CTP badges missing', 'CTP badges and CTP holes now cover both weeks. PR #79.', 1],
+  ]);
+  ensureVersion('20261130.1', 'November 30, 2026', [
+    ['enhancement', 'Stats > Individual: hole numbers above the AVG row', 'The round-by-round table repeats the hole numbers (and pars) just above the AVG and Difficulty rows, so the averages are labelled without scrolling back to the top. PR #143.', 2],
+    ['enhancement', 'Stats > Rankings: "Regulars Only" checkbox', 'Checked by default, like Leaders: only players on a team roster for the chosen season (any season for Career) are ranked, so subs no longer crowd the list. Uncheck it to see everyone. PR #143.', 1],
   ]);
   ensureVersion('20261125.1', 'November 25, 2026', [
     ['bugfix', 'Header no longer jumbled on phones and folding phones', 'On narrow screens the header wraps into rows (title, version and refresh, weeks left, then your name and buttons) instead of squeezing into columns, and the page no longer scrolls sideways. The header scrolls away; the tab bar stays pinned. The Stats buttons on Home wrap too. Wide screens are unchanged. PR #142.', 1],
@@ -11116,6 +11125,16 @@ function renderStatsScorecards(history) {
     <td style="${rtd}"></td><td style="${rtd}"></td><td style="${rtd}"></td><td style="${rtd}"></td><td style="${rtd}"></td>
   </tr>`;
 
+  // The hole numbers again above the AVG row, so the averages are labelled without scrolling back to the top of a long history.
+  const holeFootRow = `<tr>
+    <th style="${thL}">Hole</th><th style="${th}"></th><th style="${th}"></th>
+    ${fn.slice(0,9).map((n,i) => `<th style="${th}">${n}<br><span style="font-weight:400;color:var(--gray)">(${fp[i] ?? ''})</span></th>`).join('')}
+    <th style="${thS}">Out</th><th style="${th}"></th>
+    ${bn.slice(0,9).map((n,i) => `<th style="${th}">${n}<br><span style="font-weight:400;color:var(--gray)">(${bp[i] ?? ''})</span></th>`).join('')}
+    <th style="${thS}">In</th><th style="${th}"></th>
+    <th style="${thS}"></th><th style="${th}"></th><th style="${th}"></th><th style="${th}"></th><th style="${th}"></th><th style="${th}"></th>
+  </tr>`;
+
   return `<div style="overflow-x:auto;padding:0">
     <table style="border-collapse:collapse;font-size:12px;width:100%">
       <thead>
@@ -11141,7 +11160,7 @@ function renderStatsScorecards(history) {
           ${backParCells}
         </tr>
       </thead>
-      <tbody>${dataRows}${avgRow}${rankRow}</tbody>
+      <tbody>${dataRows}${holeFootRow}${avgRow}${rankRow}</tbody>
     </table>
   </div>`;
 }
@@ -11764,12 +11783,17 @@ function loadRankings() {
   const bp = courseData?.back?.pars  || [];
 
   // Pull all score rows with hole data for all players
-  const allRows = query(`
+  let allRows = query(`
     SELECT Player, FrontBack, Gross, Net,
            "1","2","3","4","5","6","7","8","9"
     FROM Scores
     WHERE League="Hugh's" AND Gross > 0 ${seasonClause}
   `);
+  // Regulars Only: players on a Teams roster for the chosen season (any season for Career); subs are left out, like the Leaders screen
+  if (document.getElementById('rankingsRegularsOnly')?.checked) {
+    const roster = new Set(query(`SELECT DISTINCT Player FROM Teams WHERE League="Hugh's"${season ? ` AND Year=${parseInt(season)}` : ''}`).map(r => r.Player));
+    allRows = allRows.filter(r => roster.has(r.Player));
+  }
 
   if (!allRows.length) {
     const el = document.getElementById('rankingsBody');
